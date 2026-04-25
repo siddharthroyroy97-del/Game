@@ -1,0 +1,507 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>AIM LAB — single player shooter</title>
+    <style>
+        * {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background: radial-gradient(circle at 30% 20%, #0d1525, #03060c);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Courier New', 'Segoe UI', monospace;
+            margin: 0;
+            padding: 20px;
+        }
+
+        .game-wrapper {
+            background: #0a0f18;
+            border-radius: 2rem;
+            padding: 1rem;
+            box-shadow: 0 25px 40px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.05);
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 1.2rem;
+            box-shadow: 0 0 0 2px #ff4655, 0 8px 25px black;
+            cursor: crosshair;
+        }
+
+        .stats {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-top: 1rem;
+            padding: 0.5rem 1.5rem;
+            background: #0f1722cc;
+            backdrop-filter: blur(4px);
+            border-radius: 3rem;
+            gap: 1rem;
+            flex-wrap: wrap;
+        }
+
+        .stat-card {
+            background: #010a15;
+            padding: 0.3rem 1rem;
+            border-radius: 2rem;
+            font-weight: bold;
+            font-size: 1.3rem;
+            color: #ff7e8e;
+            font-family: monospace;
+        }
+
+        .stat-card span {
+            color: #9effcf;
+            font-size: 1.6rem;
+        }
+
+        button {
+            background: #ff4655;
+            border: none;
+            padding: 0.4rem 1.2rem;
+            border-radius: 2rem;
+            font-weight: bold;
+            color: white;
+            font-family: monospace;
+            cursor: pointer;
+            transition: 0.07s linear;
+            box-shadow: 0 3px 0 #7a1f2c;
+            font-size: 1rem;
+        }
+
+        button:active {
+            transform: translateY(2px);
+            box-shadow: 0 1px 0 #7a1f2c;
+        }
+
+        .timer-highlight {
+            background: #1e2a2f;
+            padding: 0.3rem 1rem;
+            border-radius: 2rem;
+            font-size: 1.4rem;
+            letter-spacing: 2px;
+        }
+
+        .feedback {
+            font-size: 0.8rem;
+            color: #bbccff;
+        }
+    </style>
+</head>
+<body>
+<div>
+    <div class="game-wrapper">
+        <canvas id="gameCanvas" width="750" height="500" style="width:100%; height:auto; max-width:750px; aspect-ratio:750/500"></canvas>
+        <div class="stats">
+            <div class="stat-card">🎯 SCORE <span id="scoreValue">0</span></div>
+            <div class="stat-card">⏱️ TIME <span id="timerValue">40.0</span>s</div>
+            <div class="stat-card">🏆 BEST <span id="bestValue">0</span></div>
+            <button id="resetGameBtn">🔫 NEW GAME</button>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-top: 10px; padding: 0 10px;">
+            <div class="feedback">⚡ click RED target | +1 per hit | target moves on hit</div>
+            <div class="feedback" id="comboDisplay">🔥 COMBO: 0</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    (function(){
+        // ----- CANVAS -----
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // ----- GAME STATE -----
+        let score = 0;
+        let timeLeft = 40.0;     // seconds
+        let gameActive = true;
+        let bestScore = 0;
+        let combo = 0;
+        let animationId = null;
+        let timerInterval = null;
+        
+        // target properties
+        let target = {
+            x: canvas.width/2,
+            y: canvas.height/2,
+            radius: 26,
+            active: true
+        };
+        
+        // visual feedback
+        let hitParticles = [];    // simple pop effect
+        let lastHitTime = 0;
+        
+        // DOM elements
+        const scoreSpan = document.getElementById('scoreValue');
+        const timerSpan = document.getElementById('timerValue');
+        const bestSpan = document.getElementById('bestValue');
+        const comboDisplay = document.getElementById('comboDisplay');
+        const resetBtn = document.getElementById('resetGameBtn');
+        
+        // load best score from localStorage
+        try {
+            const saved = localStorage.getItem('aimLabBest');
+            if(saved && !isNaN(parseInt(saved))) {
+                bestScore = parseInt(saved);
+                bestSpan.innerText = bestScore;
+            }
+        } catch(e) { /* silent */ }
+        
+        // ----- helper functions -----
+        function updateUI() {
+            scoreSpan.innerText = score;
+            timerSpan.innerText = timeLeft.toFixed(1);
+            if(combo > 1) comboDisplay.innerText = `🔥 COMBO: ${combo}`;
+            else comboDisplay.innerText = `⚡ COMBO: ${combo}`;
+            if(score > bestScore) {
+                bestScore = score;
+                bestSpan.innerText = bestScore;
+                // save best
+                try { localStorage.setItem('aimLabBest', bestScore); } catch(e) {}
+            }
+        }
+        
+        // spawn target at random position (avoid edges)
+        function spawnRandomTarget() {
+            const margin = 45;
+            const minX = margin;
+            const maxX = canvas.width - margin;
+            const minY = margin;
+            const maxY = canvas.height - margin;
+            let newX = Math.floor(Math.random() * (maxX - minX + 1) + minX);
+            let newY = Math.floor(Math.random() * (maxY - minY + 1) + minY);
+            // optional: avoid instant overlap with cursor? not needed, adds fun
+            target.x = newX;
+            target.y = newY;
+            target.active = true;
+        }
+        
+        // add hit effect particles
+        function addHitEffect(x, y) {
+            for(let i = 0; i < 8; i++) {
+                hitParticles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 5,
+                    vy: (Math.random() - 0.5) * 5 - 2,
+                    life: 0.8,
+                    size: 3 + Math.random() * 4
+                });
+            }
+        }
+        
+        // update particles animation
+        function updateParticles() {
+            for(let i=0; i<hitParticles.length; i++) {
+                hitParticles[i].x += hitParticles[i].vx;
+                hitParticles[i].y += hitParticles[i].vy;
+                hitParticles[i].life -= 0.03;
+                hitParticles[i].vy += 0.2;
+                if(hitParticles[i].life <= 0 || hitParticles[i].y > canvas.height+50) {
+                    hitParticles.splice(i,1);
+                    i--;
+                }
+            }
+        }
+        
+        // draw particles
+        function drawParticles() {
+            for(let p of hitParticles) {
+                ctx.globalAlpha = Math.min(p.life, 0.9);
+                ctx.fillStyle = `hsl(${20 + Math.random() * 20}, 80%, 60%)`;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+        }
+        
+        // handle shooting (click/tap)
+        function shootAt(clickX, clickY) {
+            if(!gameActive) return false;
+            if(!target.active) return false;
+            
+            // distance check
+            const dx = clickX - target.x;
+            const dy = clickY - target.y;
+            const dist = Math.sqrt(dx*dx+dy*dy);
+            
+            if(dist <= target.radius) {
+                // HIT!
+                score++;
+                combo++;
+                // add particle boom
+                addHitEffect(target.x, target.y);
+                // move target to new random position
+                spawnRandomTarget();
+                // small screen flash effect (via canvas background transition)
+                lastHitTime = performance.now();
+                updateUI();
+                
+                // bonus: if combo >= 5, tiny time reward? but keep simple, just satisfying
+                // also play "virtual" feedback (visual)
+                return true;
+            } else {
+                // MISS: reset combo
+                if(combo > 0) combo = 0;
+                updateUI();
+                // tiny shake effect? optional
+                return false;
+            }
+        }
+        
+        // ----- GAME TIMER -----
+        function startTimer() {
+            if(timerInterval) clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if(!gameActive) return;
+                if(timeLeft <= 0.05) {
+                    // game over
+                    gameActive = false;
+                    clearInterval(timerInterval);
+                    timerInterval = null;
+                    updateUI();
+                } else {
+                    timeLeft -= 0.1;
+                    if(timeLeft < 0) timeLeft = 0;
+                    updateUI();
+                    if(timeLeft <= 0) {
+                        gameActive = false;
+                        clearInterval(timerInterval);
+                        timerInterval = null;
+                        updateUI();
+                    }
+                }
+            }, 100);
+        }
+        
+        // ----- FULL RESET (new game) -----
+        function resetGame() {
+            // kill timer
+            if(timerInterval) {
+                clearInterval(timerInterval);
+                timerInterval = null;
+            }
+            // reset vars
+            score = 0;
+            timeLeft = 30.0;
+            gameActive = true;
+            combo = 0;
+            hitParticles = [];
+            // random target spawn
+            spawnRandomTarget();
+            updateUI();
+            // restart timer
+            startTimer();
+        }
+        
+        // ----- DRAW EVERYTHING (valorant / neon tactical style)-----
+        function drawBackground() {
+            const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            grad.addColorStop(0, '#0c1122');
+            grad.addColorStop(1, '#03060e');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // tactical grid
+            ctx.strokeStyle = '#1f2a3e';
+            ctx.lineWidth = 0.5;
+            for(let i = 0; i < canvas.width; i += 45) {
+                ctx.beginPath();
+                ctx.moveTo(i, 0);
+                ctx.lineTo(i, canvas.height);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(0, i);
+                ctx.lineTo(canvas.width, i);
+                ctx.stroke();
+            }
+            
+            // crosshair (valorant inspired)
+            const cx = canvas.width/2;
+            const cy = canvas.height/2;
+            ctx.beginPath();
+            ctx.strokeStyle = '#0affc0';
+            ctx.lineWidth = 2.2;
+            ctx.shadowBlur = 0;
+            ctx.moveTo(cx-22, cy);
+            ctx.lineTo(cx-9, cy);
+            ctx.moveTo(cx+9, cy);
+            ctx.lineTo(cx+22, cy);
+            ctx.moveTo(cx, cy-22);
+            ctx.lineTo(cx, cy-9);
+            ctx.moveTo(cx, cy+9);
+            ctx.lineTo(cx, cy+22);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(cx, cy, 3, 0, Math.PI*2);
+            ctx.fillStyle = '#ffffffcc';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, 5, 0, Math.PI*2);
+            ctx.strokeStyle = '#88ffcc';
+            ctx.stroke();
+        }
+        
+        function drawTarget() {
+            if(!target.active || !gameActive) return;
+            // pulsing outer glow when game active
+            const pulse = Math.sin(Date.now() * 0.012) * 0.2 + 0.8;
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = '#ff3a55';
+            ctx.beginPath();
+            ctx.arc(target.x, target.y, target.radius+2, 0, Math.PI*2);
+            ctx.fillStyle = `rgba(255, 60, 80, ${0.3 + pulse*0.2})`;
+            ctx.fill();
+            ctx.shadowBlur = 6;
+            // main body
+            ctx.beginPath();
+            ctx.arc(target.x, target.y, target.radius-3, 0, Math.PI*2);
+            ctx.fillStyle = '#e62e42';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(target.x, target.y, target.radius-9, 0, Math.PI*2);
+            ctx.fillStyle = '#ff4655';
+            ctx.fill();
+            // inner "spike" mark
+            ctx.font = "bold 18px monospace";
+            ctx.fillStyle = 'white';
+            ctx.shadowBlur = 0;
+            ctx.fillText("⚡", target.x-8, target.y+7);
+            // X marks
+            ctx.beginPath();
+            ctx.moveTo(target.x-14, target.y-14);
+            ctx.lineTo(target.x+14, target.y+14);
+            ctx.moveTo(target.x+14, target.y-14);
+            ctx.lineTo(target.x-14, target.y+14);
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = "#fff0b0";
+            ctx.stroke();
+            ctx.lineWidth = 1;
+        }
+        
+        function drawGameStatus() {
+            if(!gameActive) {
+                ctx.font = "800 32m 'Courier New'";
+                ctx.fillStyle = "#ffcc55";
+                ctx.shadowBlur = 0;
+                ctx.fillText("GAME OVER", canvas.width/2-105, canvas.height/2-50);
+                ctx.font = "16px monospace";
+                ctx.fillStyle = "#aaccff";
+                ctx.fillText("press 'NEW GAME'", canvas.width/2-80, canvas.height/2+20);
+                // show final score
+                ctx.font = "bold 20px monospace";
+                ctx.fillStyle = "#ff9f7c";
+                ctx.fillText(`SCORE: ${score}`, canvas.width/2-55, canvas.height/2+70);
+            }
+            // show combo streak near crosshair
+            if(combo >= 3 && gameActive) {
+                ctx.font = "bold 22px monospace";
+                ctx.fillStyle = "#ffaa66";
+                ctx.shadowBlur = 4;
+                ctx.fillText(`${combo} STREAK!`, canvas.width/2+30, canvas.height/2-35);
+            }
+        }
+        
+        // hit flash
+        let flashAlpha = 0;
+        function updateFlash() {
+            const now = performance.now();
+            if(now - lastHitTime < 80) {
+                flashAlpha = 0.35;
+            } else {
+                flashAlpha *= 0.92;
+                if(flashAlpha < 0.01) flashAlpha = 0;
+            }
+        }
+        
+        function drawFlashOverlay() {
+            if(flashAlpha > 0) {
+                ctx.fillStyle = `rgba(255, 255, 200, ${flashAlpha*0.5})`;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+        }
+        
+        // main animation loop
+        function animate() {
+            updateParticles();
+            updateFlash();
+            drawBackground();
+            drawTarget();
+            drawParticles();
+            drawGameStatus();
+            drawFlashOverlay();
+            
+            // additional hint: if game not active, disable target redraw but we already did
+            // also show timer arc? 
+            if(gameActive && timeLeft < 5 && Math.floor(Date.now()/300)%2 === 0) {
+                ctx.font = "bold 22px monospace";
+                ctx.fillStyle = "#ff6688";
+                ctx.shadowBlur = 0;
+                ctx.fillText("⏰ HURRY!", canvas.width-110, 50);
+            }
+            requestAnimationFrame(animate);
+        }
+        
+        // ----- EVENT HANDLERS (mouse + touch) -----
+        function getCanvasCoords(e) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            let clientX, clientY;
+            if(e.touches) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+                e.preventDefault();
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            let canvasX = (clientX - rect.left) * scaleX;
+            let canvasY = (clientY - rect.top) * scaleY;
+            canvasX = Math.min(Math.max(0, canvasX), canvas.width);
+            canvasY = Math.min(Math.max(0, canvasY), canvas.height);
+            return { x: canvasX, y: canvasY };
+        }
+        
+        function onShootEvent(e) {
+            if(!gameActive) return;
+            const coords = getCanvasCoords(e);
+            shootAt(coords.x, coords.y);
+        }
+        
+        canvas.addEventListener('click', onShootEvent);
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if(!gameActive) return;
+            const coords = getCanvasCoords(e);
+            shootAt(coords.x, coords.y);
+        });
+        
+        // reset button
+        resetBtn.addEventListener('click', () => {
+            resetGame();
+        });
+        
+        // init game: random target, start timer, animate
+        function init() {
+            spawnRandomTarget();
+            startTimer();
+            animate();
+        }
+        
+        init();
+    })();
+</script>
+</body>
+</html>
